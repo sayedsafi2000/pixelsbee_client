@@ -2,9 +2,10 @@
 import { useEffect, useState } from "react";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
-import { productAPI, userAPI } from "../../utils/api";
+import { productAPI, userAPI, reviewAPI } from "../../utils/api";
 import { useCart } from "../../components/CartContext";
-import { FaHeart, FaDownload, FaShare, FaArrowLeft, FaShoppingCart, FaEye, FaTimes, FaStar, FaUser, FaTag, FaDollarSign } from "react-icons/fa";
+import { useAuth } from "../../components/AuthProvider";
+import { FaHeart, FaDownload, FaShare, FaArrowLeft, FaShoppingCart, FaEye, FaTimes, FaStar, FaUser, FaTag, FaDollarSign, FaEdit, FaTrash } from "react-icons/fa";
 
 function ImageModal({ src, alt, open, onClose }) {
   if (!open) return null;
@@ -35,16 +36,19 @@ export default function SingleImagePage() {
   const [reactCount, setReactCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [comments, setComments] = useState([
-    { author: "Alice", text: "Absolutely stunning! The colors are incredible.", rating: 5 },
-    { author: "John", text: "This is exactly what I was looking for. Perfect composition!", rating: 5 },
-    { author: "Sarah", text: "Love the artistic style and quality.", rating: 4 },
-  ]);
+  const [comments, setComments] = useState([]);
   const [commentInput, setCommentInput] = useState("");
+  const [rating, setRating] = useState(5);
+  const [averageRating, setAverageRating] = useState(0);
+  const [totalReviews, setTotalReviews] = useState(0);
+  const [userReview, setUserReview] = useState(null);
+  const [editingReviewId, setEditingReviewId] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [showToast, setShowToast] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
   const { add: addToCart } = useCart();
+  const { user } = useAuth();
 
   useEffect(() => {
     const loadProduct = async () => {
@@ -92,6 +96,9 @@ export default function SingleImagePage() {
         }));
         
         setRelated(relatedProducts);
+        
+        // Load reviews and rating
+        await loadReviews(product._id || product.id);
       } catch (error) {
         console.error('Error loading product:', error);
         setError("Failed to load product");
@@ -100,10 +107,45 @@ export default function SingleImagePage() {
       }
     };
 
+    const loadReviews = async (productId) => {
+      try {
+        // Load reviews
+        const reviews = await reviewAPI.getReviewsByProduct(productId);
+        setComments(reviews);
+        
+        // Load average rating
+        const ratingData = await reviewAPI.getRating(productId);
+        setAverageRating(ratingData.averageRating || 0);
+        setTotalReviews(ratingData.totalReviews || 0);
+        
+        // Load user's review if logged in
+        if (user) {
+          try {
+            const userRev = await reviewAPI.getUserReview(productId);
+            if (userRev) {
+              setUserReview(userRev);
+              setEditingReviewId(userRev._id);
+            } else {
+              // User hasn't reviewed yet, that's okay
+              setUserReview(null);
+              setEditingReviewId(null);
+            }
+          } catch (error) {
+            // Handle any other errors
+            console.error('Error loading user review:', error);
+            setUserReview(null);
+            setEditingReviewId(null);
+          }
+        }
+      } catch (error) {
+        console.error('Error loading reviews:', error);
+      }
+    };
+
     if (id) {
       loadProduct();
     }
-  }, [id]);
+  }, [id, user]);
 
   if (loading) {
     return (
@@ -190,18 +232,98 @@ export default function SingleImagePage() {
     showToastMessage(`"${image.title}" added to cart! 🛒`);
   };
 
-  const handleComment = (e) => {
+  const handleComment = async (e) => {
     e.preventDefault();
-    if (commentInput.trim()) {
-      setComments((prev) => [
-        ...prev,
-        { author: "You", text: commentInput.trim(), rating: 5 },
-      ]);
+    
+    if (!user) {
+      showToastMessage("Please log in to leave a review");
+      return;
+    }
+    
+    if (!commentInput.trim()) {
+      showToastMessage("Please enter a comment");
+      return;
+    }
+    
+    if (!image) return;
+    
+    setSubmitting(true);
+    try {
+      if (editingReviewId && userReview) {
+        // Update existing review
+        const updated = await reviewAPI.updateReview(editingReviewId, {
+          rating,
+          comment: commentInput.trim()
+        });
+        
+        // Update local state
+        setComments(prev => prev.map(c => 
+          c._id === editingReviewId ? updated : c
+        ));
+        setUserReview(updated);
+        showToastMessage("Review updated successfully!");
+      } else {
+        // Create new review
+        const newReview = await reviewAPI.createReview({
+          product_id: image.id,
+          rating,
+          comment: commentInput.trim()
+        });
+        
+        // Update local state
+        setComments(prev => [newReview, ...prev]);
+        setUserReview(newReview);
+        setEditingReviewId(newReview._id);
+        setTotalReviews(prev => prev + 1);
+        
+        // Recalculate average rating
+        const newAvg = (averageRating * totalReviews + rating) / (totalReviews + 1);
+        setAverageRating(newAvg);
+        
+        showToastMessage("Review posted successfully!");
+      }
+      
       setCommentInput("");
+      setRating(5);
+    } catch (error) {
+      console.error('Error submitting review:', error);
+      showToastMessage(error.message || "Failed to submit review");
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const averageRating = comments.reduce((acc, comment) => acc + comment.rating, 0) / comments.length;
+  const handleDeleteReview = async (reviewId) => {
+    if (!confirm("Are you sure you want to delete your review?")) return;
+    
+    try {
+      await reviewAPI.deleteReview(reviewId);
+      setComments(prev => prev.filter(c => c._id !== reviewId));
+      setUserReview(null);
+      setEditingReviewId(null);
+      setTotalReviews(prev => prev - 1);
+      showToastMessage("Review deleted successfully");
+      
+      // Recalculate average rating
+      const remainingReviews = comments.filter(c => c._id !== reviewId);
+      if (remainingReviews.length > 0) {
+        const newAvg = remainingReviews.reduce((acc, c) => acc + c.rating, 0) / remainingReviews.length;
+        setAverageRating(newAvg);
+      } else {
+        setAverageRating(0);
+      }
+    } catch (error) {
+      console.error('Error deleting review:', error);
+      showToastMessage("Failed to delete review");
+    }
+  };
+
+  const handleEditReview = () => {
+    if (userReview) {
+      setCommentInput(userReview.comment);
+      setRating(userReview.rating);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-red-50 via-white to-red-50">
@@ -315,14 +437,14 @@ export default function SingleImagePage() {
                 {/* Title and Rating */}
                 <div>
                   <h1 className="text-4xl font-bold text-gray-900 mb-4 leading-tight">{image.title}</h1>
-                  <div className="flex items-center gap-4">
+                    <div className="flex items-center gap-4">
                     <div className="flex items-center gap-1">
                       {[...Array(5)].map((_, i) => (
                         <FaStar key={i} className={`text-lg ${i < Math.floor(averageRating) ? 'text-yellow-400' : 'text-gray-300'}`} />
                       ))}
-                      <span className="ml-2 text-gray-600 font-semibold">{averageRating.toFixed(1)}</span>
+                      <span className="ml-2 text-gray-600 font-semibold">{averageRating > 0 ? averageRating.toFixed(1) : '0.0'}</span>
                     </div>
-                    <span className="text-gray-500">({comments.length} reviews)</span>
+                    <span className="text-gray-500">({totalReviews} {totalReviews === 1 ? 'review' : 'reviews'})</span>
                   </div>
                 </div>
 
@@ -384,45 +506,140 @@ export default function SingleImagePage() {
             <div className="bg-white rounded-3xl shadow-xl p-8 border border-red-100">
               <h3 className="text-2xl font-bold text-gray-900 mb-6">Reviews & Comments</h3>
               
-              {/* Comment Form */}
-              <form onSubmit={handleComment} className="mb-6">
-                <div className="flex gap-3">
-                  <input
-                    type="text"
-                    value={commentInput}
-                    onChange={e => setCommentInput(e.target.value)}
-                    placeholder="Share your thoughts..."
-                    className="flex-1 px-4 py-3 rounded-2xl border-2 border-red-200 focus:border-red-600 focus:outline-none transition-colors"
-                  />
-                  <button 
-                    type="submit" 
-                    className="px-6 py-3 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-semibold transition-all duration-300 hover:scale-105 shadow-lg"
-                  >
-                    Post
-                  </button>
+              {/* Comment Form - Only show if user is logged in */}
+              {user ? (
+                <form onSubmit={handleComment} className="mb-6">
+                  {userReview && editingReviewId === userReview._id && (
+                    <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-lg flex items-center justify-between">
+                      <span className="text-sm text-blue-700">You're editing your review</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingReviewId(null);
+                          setCommentInput("");
+                          setRating(5);
+                        }}
+                        className="text-sm text-blue-600 hover:text-blue-800"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                  
+                  {/* Rating Selection */}
+                  <div className="mb-4">
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Rating</label>
+                    <div className="flex gap-2">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          onClick={() => setRating(star)}
+                          className={`p-2 rounded-lg transition-all ${
+                            star <= rating
+                              ? 'bg-yellow-100 text-yellow-500'
+                              : 'bg-gray-100 text-gray-400 hover:bg-gray-200'
+                          }`}
+                        >
+                          <FaStar className="text-xl" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  
+                  <div className="flex gap-3">
+                    <input
+                      type="text"
+                      value={commentInput}
+                      onChange={e => setCommentInput(e.target.value)}
+                      placeholder="Share your thoughts..."
+                      className="flex-1 px-4 py-3 rounded-2xl border-2 border-red-200 focus:border-red-600 focus:outline-none transition-colors"
+                      required
+                    />
+                    <button 
+                      type="submit" 
+                      disabled={submitting}
+                      className="px-6 py-3 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-semibold transition-all duration-300 hover:scale-105 shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {submitting ? 'Posting...' : userReview && editingReviewId === userReview._id ? 'Update' : 'Post'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="mb-6 p-4 bg-gray-50 rounded-2xl border border-gray-200 text-center">
+                  <p className="text-gray-600">Please <Link href="/" className="text-red-600 hover:underline font-semibold">log in</Link> to leave a review</p>
                 </div>
-              </form>
+              )}
 
               {/* Comments List */}
-              <div className="space-y-4 max-h-80 overflow-y-auto">
-                {comments.map((comment, i) => (
-                  <div key={i} className="p-4 bg-gray-50 rounded-2xl border border-gray-200">
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-full bg-red-600 flex items-center justify-center">
-                          <FaUser className="text-white text-sm" />
-                        </div>
-                        <span className="font-semibold text-gray-900">{comment.author}</span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {[...Array(5)].map((_, j) => (
-                          <FaStar key={j} className={`text-sm ${j < comment.rating ? 'text-yellow-400' : 'text-gray-300'}`} />
-                        ))}
-                      </div>
-                    </div>
-                    <p className="text-gray-700">{comment.text}</p>
+              <div className="space-y-4 max-h-96 overflow-y-auto">
+                {comments.length === 0 ? (
+                  <div className="text-center py-8 text-gray-500">
+                    <FaStar className="text-4xl mx-auto mb-2 text-gray-300" />
+                    <p>No reviews yet. Be the first to review!</p>
                   </div>
-                ))}
+                ) : (
+                  comments.map((comment) => {
+                    const isUserReview = user && comment.user_id && (comment.user_id._id === user._id || comment.user_id._id === user.id);
+                    return (
+                      <div key={comment._id} className="p-4 bg-gray-50 rounded-2xl border border-gray-200">
+                        <div className="flex items-center justify-between mb-2">
+                          <div className="flex items-center gap-3">
+                            {comment.user_id?.profile_pic_url ? (
+                              <img 
+                                src={comment.user_id.profile_pic_url} 
+                                alt={comment.user_id.name || 'User'} 
+                                className="w-10 h-10 rounded-full object-cover border-2 border-red-200"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-full bg-red-600 flex items-center justify-center">
+                                <FaUser className="text-white text-sm" />
+                              </div>
+                            )}
+                            <div>
+                              <span className="font-semibold text-gray-900 block">
+                                {comment.user_id?.name || 'Anonymous'}
+                                {isUserReview && <span className="ml-2 text-xs text-blue-600">(You)</span>}
+                              </span>
+                              <span className="text-xs text-gray-500">
+                                {new Date(comment.createdAt).toLocaleDateString()}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-1">
+                              {[...Array(5)].map((_, j) => (
+                                <FaStar key={j} className={`text-sm ${j < comment.rating ? 'text-yellow-400' : 'text-gray-300'}`} />
+                              ))}
+                            </div>
+                            {isUserReview && (
+                              <div className="flex gap-2 ml-2">
+                                <button
+                                  onClick={() => {
+                                    handleEditReview();
+                                    setEditingReviewId(comment._id);
+                                  }}
+                                  className="p-1 text-blue-600 hover:text-blue-800 transition-colors"
+                                  title="Edit review"
+                                >
+                                  <FaEdit className="text-sm" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteReview(comment._id)}
+                                  className="p-1 text-red-600 hover:text-red-800 transition-colors"
+                                  title="Delete review"
+                                >
+                                  <FaTrash className="text-sm" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-gray-700">{comment.comment}</p>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           </div>

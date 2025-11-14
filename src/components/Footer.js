@@ -11,7 +11,7 @@ export default function Footer() {
         <a href="#" className="hover:underline">Privacy</a>
         <a href="#" className="hover:underline">Terms</a>
         <a href="#" className="hover:underline">Help</a>
-        <span className="hidden sm:inline">© {new Date().getFullYear()} Pinterest Clone</span>
+        <span className="hidden sm:inline">© {new Date().getFullYear()} Pixelsbee powered by webcoronet</span>
       </div>
     </footer>
   );

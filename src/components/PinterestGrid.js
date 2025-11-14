@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { FaHeart, FaDownload, FaShoppingCart, FaSync } from "react-icons/fa";
 import { userAPI, productAPI } from "../utils/api";
@@ -13,6 +13,10 @@ export default function PinterestGrid({ images: imagesProp, category = "All", on
   const [loadingStates, setLoadingStates] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [imageHeights, setImageHeights] = useState({});
+  const [columns, setColumns] = useState([]);
+  const containerRef = useRef(null);
+  const imageRefs = useRef({});
 
   const loadProducts = useCallback(async () => {
     try {
@@ -224,6 +228,99 @@ export default function PinterestGrid({ images: imagesProp, category = "All", on
     ? images
     : images.filter((img) => img.category === category);
 
+  // Calculate number of columns based on screen size
+  const getColumnCount = useCallback(() => {
+    if (typeof window === 'undefined') return 4;
+    const width = window.innerWidth;
+    if (width < 640) return 1; // sm
+    if (width < 768) return 2; // md
+    if (width < 1024) return 3; // lg
+    return 4; // xl
+  }, []);
+
+  // Handle image load to get actual height
+  const handleImageLoad = useCallback((idx, imgElement) => {
+    if (imgElement && imgElement.naturalHeight && imgElement.naturalWidth) {
+      const aspectRatio = imgElement.naturalWidth / imgElement.naturalHeight;
+      const containerWidth = containerRef.current?.offsetWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200);
+      const columnCount = getColumnCount();
+      const gap = 16; // 16px gap between columns
+      const padding = 32; // 16px padding on each side (total 32px)
+      const columnWidth = (containerWidth - padding - (columnCount - 1) * gap) / columnCount;
+      const calculatedHeight = columnWidth / aspectRatio;
+      
+      setImageHeights(prev => {
+        // Only update if height changed significantly to avoid unnecessary re-renders
+        if (Math.abs((prev[idx] || 0) - calculatedHeight) > 10) {
+          return {
+            ...prev,
+            [idx]: calculatedHeight
+          };
+        }
+        return prev;
+      });
+    }
+  }, [getColumnCount]);
+
+  // Organize images into columns based on heights
+  useEffect(() => {
+    if (filteredImages.length === 0) {
+      setColumns([]);
+      return;
+    }
+
+    const columnCount = getColumnCount();
+    const newColumns = Array.from({ length: columnCount }, () => []);
+    const columnHeights = Array(columnCount).fill(0);
+
+    filteredImages.forEach((img, idx) => {
+      // Find column with minimum height
+      const minHeight = Math.min(...columnHeights);
+      const targetColumn = columnHeights.indexOf(minHeight);
+
+      // Add image to that column
+      newColumns[targetColumn].push({ img, idx });
+      
+      // Update column height (use actual height if available, otherwise estimate based on aspect ratio)
+      let imgHeight = imageHeights[idx];
+      if (!imgHeight) {
+        // Estimate height: assume common aspect ratios
+        // Most images are landscape, so estimate around 1.5:1 ratio
+        const containerWidth = containerRef.current?.offsetWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200);
+        const gap = 16;
+        const padding = 32;
+        const columnWidth = (containerWidth - padding - (columnCount - 1) * gap) / columnCount;
+        imgHeight = columnWidth / 1.5; // Estimate based on 1.5:1 aspect ratio
+      }
+      columnHeights[targetColumn] += imgHeight + 16; // 16px gap between items
+    });
+
+    setColumns(newColumns);
+  }, [filteredImages, imageHeights, getColumnCount]);
+
+  // Handle window resize
+  useEffect(() => {
+    const handleResize = () => {
+      // Recalculate heights and columns on resize
+      const columnCount = getColumnCount();
+      const containerWidth = containerRef.current?.offsetWidth || window.innerWidth;
+      const columnWidth = (containerWidth - (columnCount - 1) * 16) / columnCount;
+      
+      const newHeights = {};
+      filteredImages.forEach((img, idx) => {
+        const imgElement = imageRefs.current[idx];
+        if (imgElement && imgElement.naturalHeight) {
+          const aspectRatio = imgElement.naturalWidth / imgElement.naturalHeight;
+          newHeights[idx] = columnWidth / aspectRatio;
+        }
+      });
+      setImageHeights(newHeights);
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [filteredImages, getColumnCount]);
+
   if (loading) {
     return (
       <div className="flex justify-center items-center min-h-96">
@@ -268,98 +365,110 @@ export default function PinterestGrid({ images: imagesProp, category = "All", on
   }
 
   return (
-    <div className="columns-1 sm:columns-2 md:columns-3 lg:columns-4 gap-4 max-w-7xl mx-auto [column-fill:_balance]">
-      <style>{`.masonry-card{margin-bottom:1rem;}`}</style>
-      
-
-      
+    <div ref={containerRef} className="max-w-7xl mx-auto px-4">
       {notification && (
         <div className="fixed top-6 right-6 z-50 bg-green-500 text-white px-6 py-3 rounded-lg shadow-lg animate-slide-in">
           {notification}
         </div>
       )}
-      {!loading && !error && filteredImages.map((img, idx) => (
-        <div
-          key={idx}
-          className="masonry-card break-inside-avoid rounded-lg overflow-hidden shadow hover:shadow-lg bg-white dark:bg-neutral-800 transition-shadow duration-200 relative group"
-          onMouseEnter={() => setHoveredIdx(idx)}
-          onMouseLeave={() => setHoveredIdx(null)}
-        >
-          {/* For free: click image downloads. For paid: click image goes to detail page. */}
-          {img.price > 0 ? (
-            <Link href={`/${String(img.id || img._id || '')}`} scroll={false}>
-              <img
-                src={img.imgWatermark}
-                alt={img.name}
-                className="w-full h-auto block hover:opacity-90 transition-opacity duration-200 cursor-pointer"
-                loading="lazy"
-                style={{display:'block',width:'100%'}}
-              />
-            </Link>
-          ) : (
-            <a href="#" onClick={e => handleDownload(idx, e)}>
-              <img
-                src={img.imgWatermark}
-                alt={img.name}
-                className="w-full h-auto block hover:opacity-90 transition-opacity duration-200 cursor-pointer"
-                loading="lazy"
-                style={{display:'block',width:'100%'}}
-              />
-            </a>
-          )}
-          {/* Action buttons on hover */}
-          {hoveredIdx === idx && (
-            <div className="absolute top-4 right-4 flex gap-2 z-20">
-              <button
-                onClick={(e) => handleFavorite(idx, e)}
-                disabled={loadingStates[idx]}
-                className={`p-2 rounded-full shadow-lg transition ${
-                  favoriteStates[idx]
-                    ? 'bg-red-500 text-white'
-                    : 'bg-white/90 dark:bg-neutral-800/90 text-red-500 hover:bg-red-100 dark:hover:bg-red-900'
-                }`}
-                style={{ cursor: 'pointer' }}
-              >
-                <FaHeart className="text-sm" />
-              </button>
-              {img.price > 0 ? (
-                <button
-                  onClick={e => handleAddToCart(img, e)}
-                  className="p-2 rounded-full shadow-lg bg-green-600 text-white hover:bg-green-700 transition"
-                  style={{ cursor: 'pointer' }}
-                  title="Add to Cart"
+      
+      {!loading && !error && (
+        <div className="flex gap-4">
+          {columns.map((column, colIdx) => (
+            <div key={colIdx} className="flex-1 flex flex-col gap-4">
+              {column.map(({ img, idx }) => (
+                <div
+                  key={idx}
+                  className="rounded-lg overflow-hidden shadow hover:shadow-lg bg-white dark:bg-neutral-800 transition-shadow duration-200 relative group"
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                  onMouseLeave={() => setHoveredIdx(null)}
                 >
-                  <FaShoppingCart className="text-lg" />
-                </button>
-              ) : (
-                <button
-                  onClick={e => handleDownload(idx, e)}
-                  disabled={loadingStates[idx]}
-                  className="p-2 rounded-full shadow-lg bg-blue-600 text-white hover:bg-blue-700 transition"
-                  style={{ cursor: 'pointer' }}
-                >
-                  <FaDownload className="text-sm" />
-                </button>
-              )}
+                  {/* For free: click image downloads. For paid: click image goes to detail page. */}
+                  {img.price > 0 ? (
+                    <Link href={`/${String(img.id || img._id || '')}`} scroll={false}>
+                      <img
+                        ref={(el) => {
+                          if (el) {
+                            imageRefs.current[idx] = el;
+                            if (el.complete) {
+                              handleImageLoad(idx, el);
+                            } else {
+                              el.onload = () => handleImageLoad(idx, el);
+                            }
+                          }
+                        }}
+                        src={img.imgWatermark}
+                        alt={img.name}
+                        className="w-full h-auto block hover:opacity-90 transition-opacity duration-200 cursor-pointer"
+                        loading="lazy"
+                        style={{display:'block',width:'100%'}}
+                      />
+                    </Link>
+                  ) : (
+                    <a href="#" onClick={e => handleDownload(idx, e)}>
+                      <img
+                        ref={(el) => {
+                          if (el) {
+                            imageRefs.current[idx] = el;
+                            if (el.complete) {
+                              handleImageLoad(idx, el);
+                            } else {
+                              el.onload = () => handleImageLoad(idx, el);
+                            }
+                          }
+                        }}
+                        src={img.imgWatermark}
+                        alt={img.name}
+                        className="w-full h-auto block hover:opacity-90 transition-opacity duration-200 cursor-pointer"
+                        loading="lazy"
+                        style={{display:'block',width:'100%'}}
+                      />
+                    </a>
+                  )}
+                  {/* Action buttons on hover - Cart and Wishlist */}
+                  <div className={`absolute top-4 right-4 flex gap-2 z-20 transition-opacity duration-200 ${
+                    hoveredIdx === idx ? 'opacity-100' : 'opacity-0'
+                  }`}>
+                    <button
+                      onClick={(e) => handleFavorite(idx, e)}
+                      disabled={loadingStates[idx]}
+                      className={`p-3 rounded-full shadow-lg transition-all ${
+                        favoriteStates[idx]
+                          ? 'bg-red-500 text-white'
+                          : 'bg-white/95 dark:bg-neutral-800/95 text-red-500 hover:bg-red-100 dark:hover:bg-red-900'
+                      }`}
+                      style={{ cursor: 'pointer' }}
+                      title="Add to Wishlist"
+                    >
+                      <FaHeart className="text-base" />
+                    </button>
+                    {img.price > 0 ? (
+                      <button
+                        onClick={e => handleAddToCart(img, e)}
+                        className="p-3 rounded-full shadow-lg bg-green-600 text-white hover:bg-green-700 transition-all"
+                        style={{ cursor: 'pointer' }}
+                        title="Add to Cart"
+                      >
+                        <FaShoppingCart className="text-base" />
+                      </button>
+                    ) : (
+                      <button
+                        onClick={e => handleDownload(idx, e)}
+                        disabled={loadingStates[idx]}
+                        className="p-3 rounded-full shadow-lg bg-blue-600 text-white hover:bg-blue-700 transition-all"
+                        style={{ cursor: 'pointer' }}
+                        title="Download"
+                      >
+                        <FaDownload className="text-base" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
-          )}
-          <div className="p-4 flex flex-col gap-2">
-            <div className="flex items-center gap-2">
-              <img
-                src={img.authorImg}
-                alt={img.author}
-                className="w-8 h-8 rounded-full border border-neutral-200 dark:border-neutral-700"
-              />
-              <span className="font-semibold text-sm text-neutral-700 dark:text-neutral-200">{img.author}</span>
-            </div>
-            <div className="text-base font-medium text-neutral-900 dark:text-neutral-100">{img.name}</div>
-            <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400">
-              <span>❤️ {img.react}</span>
-              <span className="bg-red-600 text-white rounded px-2 py-0.5 font-semibold">${img.price}</span>
-            </div>
-          </div>
+          ))}
         </div>
-      ))}
+      )}
       <style jsx>{`
         @keyframes slide-in {
           from {

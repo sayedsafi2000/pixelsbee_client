@@ -55,13 +55,21 @@ export default function VendorCreatePage() {
 
   const handleImageUpload = async (file, isOriginal = false) => {
     try {
+      // Check file size for original images (30MB limit)
+      const maxSize = 30 * 1024 * 1024; // 30MB in bytes
+      if (isOriginal && file.size > maxSize) {
+        setError(`Original image size must be less than 30MB. Current size: ${(file.size / (1024 * 1024)).toFixed(2)}MB`);
+        return;
+      }
+      
       if (isOriginal) {
         setUploadingOriginal(true);
       } else {
         setUploadingPreview(true);
       }
       
-      const result = await productAPI.uploadImage(file);
+      // Pass isPreview flag: true for preview images, false for original
+      const result = await productAPI.uploadImage(file, !isOriginal);
       
       if (isOriginal) {
         setOriginalUrl(result.url);

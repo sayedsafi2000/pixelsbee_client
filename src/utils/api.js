@@ -1,4 +1,4 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://pixelsbee-server.onrender.com';
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://server.pixelsbee.com';
 
 // Helper function to get auth token
 const getAuthToken = () => {
@@ -299,9 +299,10 @@ export const productAPI = {
   },
 
   // Upload image (vendor only)
-  uploadImage: async (imageFile) => {
+  uploadImage: async (imageFile, isPreview = false) => {
     const formData = new FormData();
     formData.append('image', imageFile);
+    formData.append('isPreview', isPreview.toString()); // Pass preview flag
     
     const token = getAuthToken();
     if (!token) {
@@ -466,6 +467,80 @@ export const orderAPI = {
   },
 };
 
+// Review APIs
+export const reviewAPI = {
+  // Get reviews for a product
+  getReviewsByProduct: async (productId) => {
+    return apiRequest(`/api/reviews/product/${productId}`);
+  },
+
+  // Get average rating for a product
+  getRating: async (productId) => {
+    return apiRequest(`/api/reviews/product/${productId}/rating`);
+  },
+
+  // Create a review
+  createReview: async (reviewData) => {
+    return apiRequest('/api/reviews', {
+      method: 'POST',
+      body: JSON.stringify(reviewData),
+    });
+  },
+
+  // Get user's review for a product
+  getUserReview: async (productId) => {
+    const token = getAuthToken();
+    if (!token) {
+      throw new Error('No token provided');
+    }
+    
+    // Use fetch directly to handle 404 gracefully
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/reviews/user/${productId}`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (response.status === 404) {
+        // User hasn't reviewed yet - this is expected
+        return null;
+      }
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.message || `HTTP error! status: ${response.status}`);
+      }
+
+      return await response.json();
+    } catch (error) {
+      // If it's a 404 or "Review not found", return null (expected)
+      if (error.message && error.message.includes('Review not found')) {
+        return null;
+      }
+      // Re-throw other errors
+      throw error;
+    }
+  },
+
+  // Update a review
+  updateReview: async (reviewId, reviewData) => {
+    return apiRequest(`/api/reviews/${reviewId}`, {
+      method: 'PUT',
+      body: JSON.stringify(reviewData),
+    });
+  },
+
+  // Delete a review
+  deleteReview: async (reviewId) => {
+    return apiRequest(`/api/reviews/${reviewId}`, {
+      method: 'DELETE',
+    });
+  },
+};
+
 export default {
   auth: authAPI,
   user: userAPI,
@@ -474,4 +549,5 @@ export default {
   vendor: vendorAPI,
   admin: adminAPI,
   order: orderAPI,
+  review: reviewAPI,
 }; 
